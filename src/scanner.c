@@ -50,11 +50,26 @@ bool tree_sitter_scss_external_scanner_scan(void *payload, TSLexer *lexer, const
         lexer->mark_end(lexer);
 
         if (lexer->lookahead == '#' || lexer->lookahead == '.' || lexer->lookahead == '[' || lexer->lookahead == '-' ||
-            lexer->lookahead == '*' || lexer->lookahead == '&' || iswalnum(lexer->lookahead)) {
+            lexer->lookahead == '*') {
             return true;
         }
-
-        if (lexer->lookahead == ':') {
+        else if (iswalnum(lexer->lookahead)) {
+            advance(lexer);
+            
+            while (iswalnum(lexer->lookahead) || lexer->lookahead == '-') {
+                advance(lexer);
+            }
+            
+            if (lexer->lookahead == ':') {
+                advance(lexer);
+                if (iswspace(lexer->lookahead) || lexer->lookahead == ';' || lexer->lookahead == '}' || lexer->eof(lexer)) {
+                    return false;
+                }
+            }
+            
+            return true;
+        }
+        else if (lexer->lookahead == ':') {
             advance(lexer);
             if (iswspace(lexer->lookahead)) {
                 return false;
@@ -77,18 +92,42 @@ bool tree_sitter_scss_external_scanner_scan(void *payload, TSLexer *lexer, const
         }
         if (lexer->lookahead == ':') {
             advance(lexer);
-            if (lexer->lookahead == ':') {
+            if (lexer->lookahead == ':' || lexer->lookahead == ';' || lexer->lookahead == '}' || iswspace(lexer->lookahead)) {
                 return false;
             }
             lexer->mark_end(lexer);
+            lexer->result_symbol = PSEUDO_CLASS_SELECTOR_COLON;
+
+            bool isInInterpolation = false;
+
             // We need a { to be a pseudo class selector, a ; indicates a property
-            while (lexer->lookahead != ';' && lexer->lookahead != '}' && !lexer->eof(lexer)) {
-                advance(lexer);
-                if (lexer->lookahead == '{') {
-                    lexer->result_symbol = PSEUDO_CLASS_SELECTOR_COLON;
+            while (!lexer->eof(lexer)) {
+                if (isInInterpolation) {
+                    if (lexer->lookahead == '}') {
+                        // Interpolation end
+                        isInInterpolation = false;
+                    }
+                    advance(lexer);
+                }
+                else if (lexer->lookahead == '{') {
                     return true;
                 }
+                else if (lexer->lookahead == ';' || lexer->lookahead == '}') {
+                    return false;
+                }
+                else if (lexer->lookahead == '#') {
+                    advance(lexer);
+                    if (lexer->lookahead == '{') {
+                        // Interpolation start
+                        isInInterpolation = true;
+                        advance(lexer);
+                    }
+                }
+                else {
+                    advance(lexer);
+                }
             }
+
             return false;
         }
     }

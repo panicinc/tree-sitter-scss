@@ -11,6 +11,12 @@ const CSS = require('tree-sitter-css/grammar');
 
 module.exports = grammar(CSS, {
   name: 'scss',
+  
+  conflicts: $ => [
+    [
+      $._concatenated_identifier, $._concatenated_plain_value
+    ]
+  ],
 
   externals: ($, original) => original.concat([
     $._concat,
@@ -19,10 +25,13 @@ module.exports = grammar(CSS, {
   rules: {
     _top_level_item: ($, original) => choice(
       original,
-      $.postcss_statement,
+      // $.postcss_statement,
+      
       $.use_statement,
       $.forward_statement,
+      
       $.mixin_statement,
+      $.content_statement,
       $.include_statement,
       $.function_statement,
       $.return_statement,
@@ -38,8 +47,19 @@ module.exports = grammar(CSS, {
     ),
 
     _block_item: ($, original) => choice(
-      original,
+      $.declaration,
+      $.rule_set,
+      $.import_statement,
+      $.media_statement,
+      $.charset_statement,
+      $.namespace_statement,
+      $.keyframes_statement,
+      $.supports_statement,
+      // $.postcss_statement,
+      $.at_rule,
+
       $.mixin_statement,
+      $.content_statement,
       $.include_statement,
       $.function_statement,
       $.return_statement,
@@ -52,6 +72,8 @@ module.exports = grammar(CSS, {
       $.each_statement,
       $.for_statement,
       $.while_statement,
+      
+      $._bare_semicolon,
     ),
 
     // Selectors
@@ -59,12 +81,18 @@ module.exports = grammar(CSS, {
     _selector: ($, original) => choice(
       original,
       alias($._concatenated_identifier, $.tag_name),
-      $.placeholder,
+      $.placeholder_selector,
     ),
+
+    nesting_selector: $ => prec(1, seq(
+      optional($._selector),
+      '&',
+      optional(alias(choice($.identifier, $._concatenated_identifier), $.class_name)),
+    )),
 
     class_selector: $ => prec(1, seq(
       optional($._selector),
-      choice('.', $.nesting_selector),
+      '.',
       alias(choice($.identifier, $._concatenated_identifier), $.class_name),
     )),
 
@@ -73,6 +101,31 @@ module.exports = grammar(CSS, {
       alias($._pseudo_class_selector_colon, ':'),
       alias(choice($.identifier, $._concatenated_identifier), $.class_name),
       optional(alias($.pseudo_class_arguments, $.arguments)),
+
+      // choice(
+      //   // Either a specific pseudo-class that can only accept a selector…
+      //   seq(
+      //     alias(
+      //       choice('has', 'not', 'is', 'where', 'host', 'host-context'),
+      //       $.class_name,
+      //     ),
+      //     alias($.pseudo_class_with_selector_arguments, $.arguments),
+      //   ),
+      //
+      //   // …or an `nth-child` or `nth-last-child` selector (which can
+      //   // optionally accept a selector)…
+      //   $._nth_child_pseudo_class_selector,
+      //
+      //   // …or any other pseudo-class (for which we'll allow a more diverse set
+      //   // of arguments).
+      //   seq(
+      //     alias($._concatenated_identifier, $.class_name),
+      //     optional(alias($.pseudo_class_arguments, $.arguments)),
+      //   ),
+      //
+      //   // …or a standalone `host` pseudo-class (as `:host` doesn't require arguments).
+      //   alias('host', $.class_name),
+      // ),
     ),
 
     pseudo_element_selector: $ => seq(
@@ -90,7 +143,7 @@ module.exports = grammar(CSS, {
 
     attribute_selector: $ => seq(
       optional($._selector),
-      '[',
+      token(prec(1, '[')),
       alias(choice($.identifier, $._concatenated_identifier, $.namespace_selector), $.attribute_name),
       optional(seq(
         choice('=', '~=', '^=', '|=', '*=', '$='),
@@ -102,20 +155,33 @@ module.exports = grammar(CSS, {
     child_selector: $ => prec.left(seq(
       optional($._selector),
       '>',
-      $._selector,
+      optional($._selector),
     )),
 
     sibling_selector: $ => prec.left(seq(
       optional($._selector),
       '~',
-      $._selector,
+      optional($._selector),
     )),
 
     adjacent_sibling_selector: $ => prec.left(seq(
       optional($._selector),
       '+',
-      $._selector,
+      optional($._selector),
     )),
+
+    placeholder_selector: $ => seq('%', $.identifier),
+
+    _simple_selector: $ => choice(
+      alias($.identifier, $.tag_name),
+      alias($._simple_class_selector, $.class_selector),
+      alias($._simple_id_selector, $.id_selector),
+      $.placeholder_selector,
+    ),
+
+    _simple_class_selector: $ => seq('.', $.class_name),
+
+    _simple_id_selector: $ => seq('#', $.class_name),
 
     // Declarations
 
@@ -133,6 +199,8 @@ module.exports = grammar(CSS, {
 
     default: _ => '!default',
 
+    global: _ => '!global',
+
     // Media queries
 
     _query: ($, original) => choice(
@@ -140,38 +208,32 @@ module.exports = grammar(CSS, {
       prec(-1, $.interpolation),
     ),
 
-    // Property Values
+    // Statements
 
-    _value: ($, original) => choice(
-      original,
-      prec(-1, choice(
-        $.nesting_selector,
-        $._concatenated_identifier,
-        $.list_value,
-        $.map_value,
-        $.unary_expression,
-        $.default,
-      )),
-      $.variable,
+    import_statement: $ => seq(
+      '@import',
+      choice(
+        prec(-1, sep1(',', $._value)),
+        seq($._value, sep(',', $._query)),
+      ),
+      ';',
     ),
 
-    string_value: $ => choice(
-      seq(
-        '\'',
-        repeat(choice(
-          alias(/([^#'\n]|\\(.|\n)|\#[^{])+/, $.string_content),
-          $.interpolation,
-        )),
-        '\'',
+    keyframes_statement: $ => seq(
+      choice(
+        '@keyframes',
+        alias(/@[-a-z]+keyframes/, $.at_keyword),
       ),
+      alias(choice($.identifier, $._concatenated_identifier), $.keyframes_name),
+      $.keyframe_block_list,
+    ),
+
+    keyframe_block: $ => choice(
       seq(
-        '"',
-        repeat(choice(
-          alias(/([^#"\n]|\\(.|\n)|\#[^{])+/, $.string_content),
-          $.interpolation,
-        )),
-        '"',
+        choice($.from, $.to, $.integer_value),
+        $.block,
       ),
+      $.at_rule,
     ),
 
     use_statement: $ => seq(
@@ -203,7 +265,7 @@ module.exports = grammar(CSS, {
 
     visibility_clause: $ => seq(choice('hide', 'show'), $.visibility_parameters),
 
-    visibility_parameters: $ => sep1(',', $.identifier),
+    visibility_parameters: $ => sep1(',', choice($.identifier, $.variable)),
 
     forward_statement: $ => seq(
       '@forward',
@@ -221,22 +283,31 @@ module.exports = grammar(CSS, {
       $.block,
     ),
 
-    include_statement: $ => seq(
+    content_statement: $ => seq(
+      '@content',
+      optional($.parameters),
+      ';',
+    ),
+
+    include_statement: $ => prec.left(seq(
       '@include',
       $.identifier,
       optional(alias($._include_arguments, $.arguments)),
-      choice($.block, ';'),
-    ),
+      optional(seq('using', $.parameters)),
+      optional(choice($.block, ';')),
+    )),
 
     _include_arguments: $ => seq(
-      token.immediate('('),
+      '(',
       sep1(',', alias($._include_argument, $.argument)),
-      token.immediate(')'),
+      optional(','),
+      ')',
     ),
 
     _include_argument: $ => seq(
       optional(seq(field('name', $.variable), ':')),
       field('value', $._value),
+      optional('...'),
     ),
 
     function_statement: $ => seq(
@@ -246,7 +317,12 @@ module.exports = grammar(CSS, {
       $.block,
     ),
 
-    parameters: $ => seq('(', sep1(',', $.parameter), ')'),
+    parameters: $ => seq(
+      '(',
+      sep1(',', $.parameter),
+      optional(','),
+      ')',
+    ),
 
     parameter: $ => choice(
       seq(
@@ -262,7 +338,11 @@ module.exports = grammar(CSS, {
 
     return_statement: $ => seq('@return', $._value, ';'),
 
-    extend_statement: $ => seq('@extend', choice($._value, $.class_selector), ';'),
+    extend_statement: $ => seq(
+      '@extend',
+      $._simple_selector,
+      ';',
+    ),
 
     error_statement: $ => seq('@error', $._value, ';'),
 
@@ -303,33 +383,127 @@ module.exports = grammar(CSS, {
       $.variable,
       'from',
       field('from', $._value),
-      'through',
-      field('through', $._value),
+      choice(
+        seq('through', field('through', $._value)),
+        seq('to', field('to', $._value)),
+      ),
       $.block,
     ),
 
     while_statement: $ => seq('@while', $._value, $.block),
+    
+    _bare_semicolon: $ => prec.left(-5, ';'),
 
-    call_expression: $ => seq(
-      alias(choice($.identifier, $.plain_value), $.function_name),
-      $.arguments,
-    ),
+    // Property Values
 
-    binary_expression: $ => prec.left(1, seq(
-      $._value,
-      choice('+', '-', '*', '/', '==', '<', '>', '!=', '<=', '>=', 'and', 'or'),
-      $._value,
+    _value: ($, original) => prec(-1, choice(
+      $._values_without_bare_lists,
+      $._bare_list_with_spaces,
+      $._bare_list_with_commas,
     )),
 
-    unary_expression: $ => seq(
-      choice('-', '+', '/', 'not'),
-      $._value,
+    // Values, excluding bare lists
+    _values_without_bare_lists: ($, original) => prec(-1, choice(
+      alias($.identifier, $.plain_value),
+      $.variable,
+      prec(-1, alias('&', $.nesting_selector)),
+      $._concatenated_plain_value,
+      $.plain_value,
+      $.color_value,
+      $.integer_value,
+      $.float_value,
+      $.string_value,
+      $.list_value,
+      $.map_value,
+      // $.grid_value, // Handled by lists
+      $.binary_expression,
+      $.unary_expression,
+      // $.parenthesized_value, // Handled by lists
+      $.call_expression,
+      $.important,
+      $.default,
+      $.global,
+    )),
+
+    string_value: $ => choice(
+      seq(
+        '\'',
+        repeat(choice(
+          prec.right(-1, '#'),
+          prec.right(2, $.interpolation),
+          alias(/[^'#\n\\]+/, $.string_content),
+          alias(/\\(.|\n)/, $.string_escape),
+          // alias(/([^#'\n]|\\(.|\n)|\#[^{])+/, $.string_content),
+          $.interpolation,
+        )),
+        '\'',
+      ),
+      seq(
+        '"',
+        repeat(choice(
+          prec.right(-1, '#'),
+          prec.right(2, $.interpolation),
+          alias(/[^"#\n\\]+/, $.string_content),
+          alias(/\\(.|\n)/, $.string_escape),
+          // alias(/([^#"\n]|\\(.|\n)|\#[^{])+/, $.string_content),
+          $.interpolation,
+        )),
+        '"',
+      ),
     ),
 
-    list_value: $ => seq(
+    unit: _ => choice(
+      token.immediate('%'),
+      token.immediate(/[a-zA-Z%]+/),
+    ),
+
+    list_value: $ => choice(
+      $._list_with_spaces,
+      $._list_with_commas,
+      $._grid_list_with_spaces,
+      $._grid_list_with_commas,
+      $._list_with_slashes,
+    ),
+
+    _list_with_spaces: $ => prec.left(-1, seq(
       '(',
-      sep2(',', $._value),
+      repeat($._values_without_bare_lists),
       ')',
+    )),
+
+    _list_with_commas: $ => prec.left(-1, seq(
+      '(',
+      sep1(',', $._value),
+      optional(','),
+      ')',
+    )),
+
+    _list_with_slashes: $ => prec.left(-1, seq(
+      '(',
+      sep2('/', $._value),
+      ')',
+    )),
+
+    _grid_list_with_spaces: $ => prec.left(-1, seq(
+      '[',
+      repeat($._values_without_bare_lists),
+      ']',
+    )),
+
+    _grid_list_with_commas: $ => prec.left(-1, seq(
+      '[',
+      sep1(',', $._value),
+      optional(','),
+      ']',
+    )),
+
+    _bare_list_with_spaces: $ => prec.left(-3, seq(
+      $._values_without_bare_lists,
+      repeat1($._values_without_bare_lists),
+    )),
+
+    _bare_list_with_commas: $ => prec.left(-2,
+      sep2(',', $._values_without_bare_lists),
     ),
 
     map_value: $ => seq(
@@ -339,58 +513,124 @@ module.exports = grammar(CSS, {
         ':',
         field('value', $._value),
       )),
+      optional(','),
       ')',
     ),
 
-    interpolation: $ => seq('#{', $._value, '}'),
+    call_expression: $ => seq(
+      alias(choice($.identifier, $.plain_value), $.function_name),
+      $.arguments,
+    ),
 
-    placeholder: $ => seq('%', $.identifier),
+    binary_expression: $ => prec.left(-1, seq(
+      $._value,
+      choice('+', '-', '*', '/', '%', '==', '<', '>', '!=', '<=', '>=', 'and', 'or'),
+      $._value,
+    )),
+
+    unary_expression: $ => prec(1, seq(
+      choice('-', '+', '/', 'not'),
+      $._value,
+    )),
+
+    // Interpolations
+
+    interpolation: $ => seq(
+      '#{',
+      $._value,
+      '}'
+    ),
+
+    _immediate_interpolation: $ => seq(
+      token.immediate('#{'),
+      $._value,
+      '}'
+    ),
 
     arguments: $ => seq(
       token.immediate('('),
       sep(
         choice(',', ';'),
-        seq(repeat1($._value), optional('...')),
+        seq(
+          optional(seq(field('name', $.variable), ':')),
+          $._value,
+          optional('...'),
+        ),
       ),
+      optional(choice(',', ';')),
       ')',
     ),
 
-    _concatenated_identifier: $ => choice(
+    _concatenated_identifier: $ => prec.left(-1, choice(
       seq(
-        $.identifier,
+        alias(choice($.identifier, '-'), $.plain_value),
         repeat1(seq(
           $._concat,
-          choice($.interpolation, $.identifier, alias(token.immediate('-'), $.identifier)),
+          choice(
+            $.interpolation,
+            alias($.identifier, $.plain_value),
+            alias(token.immediate('-'), $.plain_value),
+          ),
         )),
       ),
       seq(
         $.interpolation,
         repeat(seq(
           $._concat,
-          choice($.interpolation, $.identifier, alias(token.immediate('-'), $.identifier)),
+          choice(
+            $.interpolation,
+            alias($.identifier, $.plain_value),
+            alias(token.immediate('-'), $.plain_value),
+          ),
         )),
       ),
-    ),
+    )),
+    
+    _concatenated_plain_value: $ => prec.left(-2, choice(
+      seq(
+        choice($.plain_value, alias('-', $.plain_value)),
+        repeat1(seq(
+          $._concat,
+          choice(
+            $.interpolation,
+            $.plain_value,
+            alias(token.immediate('-'), $.plain_value),
+          ),
+        )),
+      ),
+      seq(
+        $.interpolation,
+        repeat(seq(
+          $._concat,
+          choice(
+            $.interpolation,
+            $.plain_value,
+            alias(token.immediate('-'), $.plain_value),
+          ),
+        )),
+      ),
+    )),
 
     variable: _ => /([a-zA-Z_]+\.)?\$[a-zA-Z-_][a-zA-Z0-9-_]*/,
 
     plain_value: _ => token(seq(
       repeat(choice(
         /[-_]/,
-        /\/[^\*\s,;!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment)
+        /\/[^\*\s,;#!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment)
+        '\\.', // Escaped dot
       )),
       /[a-zA-Z]/,
       choice(
-        /[^/\s,:;!{}()\[\]]/, // Not a slash, not a delimiter character (no colon)
-        /\/[^\*\s,:;!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment) (no colon)
+        /[^/\s,:;#!{}()\[\]]/, // Not a slash, not a delimiter character (no colon)
+        /\/[^\*\s,:;#!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment) (no colon)
         seq(
           repeat1(choice(
-            /[^/\s,;!{}()\[\]]/, // Not a slash, not a delimiter character
-            /\/[^\*\s,;!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment)
+            /[^/\s,;#!{}()\[\]]/, // Not a slash, not a delimiter character
+            /\/[^\*\s,;#!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment)
           )),
           choice(
-            /[^/\s,:;!{}()\[\]]/, // Not a slash, not a delimiter character (no colon)
-            /\/[^\*\s,:;!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment) (no colon)
+            /[^/\s,:;#!{}()\[\]]/, // Not a slash, not a delimiter character (no colon)
+            /\/[^\*\s,:;#!{}()\[\]]/, // Slash not followed by a '*' (which would be a comment) (no colon)
           ),
         ),
       ),
@@ -432,10 +672,10 @@ function sep1(separator, rule) {
  *
  * @param {RuleOrLiteral} separator
  *
- * @param {RuleOrLiteral} rules
+ * @param {RuleOrLiteral} rule
  *
  * @return {SeqRule}
  */
-function sep2(separator, rules) {
-  return seq(rules, repeat1(seq(separator, rules)));
+function sep2(separator, rule) {
+  return seq(rule, repeat1(seq(separator, rule)));
 }
